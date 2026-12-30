@@ -1,0 +1,1431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ozon BI 多店铺实时监控工作台</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body {
+      background-color: #f4f5f7;
+      color: #1f2937;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .selected-row { background-color: #f1f5f9 !important; box-shadow: inset 3px 0 0 #334155; }
+    .threshold-marker {
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 2px;
+      background-color: #1e293b;
+      z-index: 10;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- 顶部导航栏 -->
+  <header class="bg-white border-b border-gray-200 sticky top-0 z-30">
+    <div class="max-w-[1600px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded bg-slate-800 text-white flex items-center justify-center font-bold text-sm">OZ</div>
+        <div>
+          <h1 class="text-sm font-bold text-gray-900 leading-tight">Ozon BI 多店铺实时监控工作台</h1>
+          <div class="flex items-center gap-2 text-[11px] text-gray-500">
+            <span id="syncDot" class="w-1.5 h-1.5 rounded-full bg-gray-400"></span>
+            <span id="syncStatusText">待绑定店铺</span>
+            <span class="text-gray-300">|</span>
+            <span>上次同步: <span id="lastSyncTime" class="tabular-nums">--:--:--</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <!-- 权限视角 -->
+        <select id="roleSelect" class="text-xs bg-gray-50 border border-gray-200 rounded px-2.5 py-1.5 text-gray-700 focus:outline-none focus:border-slate-400">
+          <option value="ADMIN">视角：全部店铺（管理员）</option>
+        </select>
+
+        <!-- 自动刷新 -->
+        <select id="refreshSelect" class="text-xs bg-gray-50 border border-gray-200 rounded px-2 py-1.5 text-gray-700 focus:outline-none">
+          <option value="300">每 5 分钟刷新</option>
+          <option value="900">每 15 分钟刷新</option>
+          <option value="3600">每 1 小时刷新</option>
+          <option value="0">手动刷新</option>
+        </select>
+
+        <button id="btnManualSync" onclick="triggerSync()" class="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-gray-50 border border-gray-200 rounded text-xs font-medium text-gray-700">
+          <i id="syncIcon" data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          <span>同步 (<span id="countdownText" class="tabular-nums">05:00</span>)</span>
+        </button>
+
+        <button id="btnOpenLogsDrawer" class="relative flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-gray-50 border border-gray-200 rounded text-xs font-medium text-gray-700">
+          <i data-lucide="terminal" class="w-3.5 h-3.5"></i>
+          <span>API日志</span>
+          <span id="logErrorBadge" class="hidden ml-0.5 px-1.5 py-0.2 bg-red-600 text-white text-[10px] rounded-full tabular-nums">0</span>
+        </button>
+
+        <button onclick="openApiModal('single')" class="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded text-xs font-medium">
+          <i data-lucide="key-round" class="w-3.5 h-3.5"></i>
+          <span>API配置 (<span id="storeCountBadge" class="tabular-nums">0</span>)</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主内容区 -->
+  <main class="max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-4 space-y-4 flex-1">
+
+    <!-- 实时 API 错误/CORS 告警条 -->
+    <section id="apiErrorBanner" class="hidden bg-red-50 border border-red-200 rounded-lg px-4 py-3 flex items-start justify-between gap-3">
+      <div class="flex items-start gap-2.5 text-xs text-red-800">
+        <i data-lucide="alert-octagon" class="w-4 h-4 text-red-600 shrink-0 mt-0.5"></i>
+        <div>
+          <div class="font-bold">实时 API 拉取失败（已严格禁用模拟/假数据回退）</div>
+          <div id="apiErrorBannerMsg" class="mt-0.5 text-red-700 leading-relaxed"></div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button onclick="openApiModal('single')" class="px-2.5 py-1 bg-white hover:bg-red-100 text-red-700 border border-red-200 rounded text-[11px] font-medium">
+          配置代理地址
+        </button>
+        <button onclick="document.getElementById('btnOpenLogsDrawer').click()" class="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-[11px] font-medium">
+          查看日志
+        </button>
+      </div>
+    </section>
+
+    <!-- 初始空状态引导 -->
+    <section id="emptyStateBanner" class="bg-white border border-dashed border-gray-300 rounded-lg p-10 text-center">
+      <div class="w-12 h-12 mx-auto rounded-full bg-gray-100 flex items-center justify-center text-slate-500 mb-3">
+        <i data-lucide="store" class="w-6 h-6"></i>
+      </div>
+      <h2 class="text-base font-bold text-gray-900">暂未绑定 Ozon 店铺</h2>
+      <p class="text-xs text-gray-500 mt-1.5 max-w-md mx-auto leading-relaxed">
+        当前工作台已彻底移除所有预设与模拟数据，仅通过 Ozon 官方 Seller API 实时拉取您已绑定店铺的真实数据。请点击右上角【API配置】添加店铺 Client-ID 与 API-Key。
+      </p>
+      <div class="mt-4 flex justify-center gap-2">
+        <button onclick="openApiModal('single')" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium rounded">
+          立即绑定店铺
+        </button>
+        <button onclick="openApiModal('batch')" class="px-4 py-2 bg-white hover:bg-gray-50 border border-gray-300 text-gray-700 text-xs font-medium rounded">
+          批量导入 (CSV)
+        </button>
+      </div>
+    </section>
+
+    <!-- 仪表盘主体 -->
+    <div id="dashboardContent" class="hidden space-y-4">
+
+      <!-- 筛选控件栏 -->
+      <section class="bg-white border border-gray-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+          <div class="flex items-center gap-1.5">
+            <span class="text-gray-500">店铺:</span>
+            <select id="filterStore" class="bg-gray-50 border border-gray-200 rounded px-2 py-1 focus:outline-none">
+              <option value="ALL">全部店铺</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-gray-500">日期:</span>
+            <select id="filterDate" class="bg-gray-50 border border-gray-200 rounded px-2 py-1 focus:outline-none">
+              <option value="7D">近 7 天</option>
+              <option value="30D">近 30 天</option>
+              <option value="TODAY">今日</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-gray-500">SKU货号:</span>
+            <select id="filterSku" class="bg-gray-50 border border-gray-200 rounded px-2 py-1 focus:outline-none max-w-[160px]">
+              <option value="ALL">全部货号</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-gray-500">商品名称:</span>
+            <select id="filterProduct" class="bg-gray-50 border border-gray-200 rounded px-2 py-1 focus:outline-none max-w-[200px]">
+              <option value="ALL">全部商品</option>
+            </select>
+          </div>
+        </div>
+        <div id="anomalyBanner" class="hidden flex items-center gap-1.5 px-2.5 py-1 bg-red-50 border border-red-200 rounded text-[11px] font-medium text-red-700">
+          <i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i>
+          <span id="anomalyBannerText"></span>
+        </div>
+      </section>
+
+      <!-- 区域1: 顶部核心总览卡片 -->
+      <section class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div id="cardStoreName" class="bg-white border border-gray-200 rounded p-3 flex flex-col justify-between">
+          <div class="text-[11px] text-gray-500">当前店铺</div>
+          <div id="kpiStoreName" class="text-sm font-bold text-gray-900 truncate mt-1">全部店铺</div>
+          <div id="kpiCancelBadge" class="text-[10px] text-gray-400 mt-1 tabular-nums">取消率: 暂无数据</div>
+        </div>
+        <div class="bg-white border border-gray-200 rounded p-3">
+          <div class="text-[11px] text-gray-500">总订单量</div>
+          <div id="kpiTotalOrders" class="text-xl font-bold text-gray-900 mt-1 tabular-nums">0</div>
+          <div class="text-[10px] text-gray-400 mt-1">所选周期内</div>
+        </div>
+        <div class="bg-white border border-gray-200 rounded p-3">
+          <div class="text-[11px] text-gray-500">总销售额 (RUB)</div>
+          <div id="kpiTotalSales" class="text-xl font-bold text-gray-900 mt-1 tabular-nums">0 ₽</div>
+          <div class="text-[10px] text-gray-400 mt-1">实收订单金额</div>
+        </div>
+        <div class="bg-white border border-gray-200 rounded p-3">
+          <div class="text-[11px] text-gray-500">在售 SKU 总数</div>
+          <div id="kpiActiveSkus" class="text-xl font-bold text-gray-900 mt-1 tabular-nums">0</div>
+          <div class="text-[10px] text-gray-400 mt-1">已同步商品</div>
+        </div>
+        <div class="bg-white border border-gray-200 rounded p-3">
+          <div class="text-[11px] text-gray-500">今日销量</div>
+          <div id="kpiTodaySales" class="text-xl font-bold text-gray-900 mt-1 tabular-nums">0 件</div>
+          <div id="kpiTodayRev" class="text-[10px] text-gray-500 mt-1 tabular-nums">0 ₽</div>
+        </div>
+        <div class="bg-white border border-gray-200 rounded p-3">
+          <div class="text-[11px] text-gray-500">估算总毛利 (阶梯)</div>
+          <div id="kpiGrossProfit" class="text-xl font-bold text-emerald-700 mt-1 tabular-nums">0 ₽</div>
+          <div id="kpiMarginRate" class="text-[10px] text-gray-500 mt-1 tabular-nums">平均毛利率: 0.0%</div>
+        </div>
+      </section>
+
+      <!-- 区域2: 订单明细表格 -->
+      <section class="bg-white border border-gray-200 rounded-lg overflow-hidden">
+        <div class="px-4 py-2.5 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-xs font-bold text-gray-900">区域2：订单明细（点击货号联动右侧趋势图）</h2>
+            <span class="text-[10px] text-gray-400">规则: &lt;10₽(0%) / 10-15₽(5%) / 15-20₽(10%) / ≥20₽(15%)</span>
+          </div>
+          <div class="relative">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+            <input id="orderSearchInput" type="text" placeholder="搜索订单号 / 货号..."
+              class="pl-8 pr-3 py-1 text-xs bg-gray-50 border border-gray-200 rounded w-56 focus:outline-none focus:border-slate-400" />
+          </div>
+        </div>
+        <div class="overflow-x-auto max-h-[340px]">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-gray-50 text-gray-500 border-b border-gray-200 sticky top-0 z-10">
+              <tr>
+                <th class="py-2 px-3 font-medium">订单号</th>
+                <th class="py-2 px-2 font-medium">Ozon货号</th>
+                <th class="py-2 px-2 font-medium">SKU编码</th>
+                <th class="py-2 px-2 font-medium">商品名称</th>
+                <th class="py-2 px-2 font-medium text-right">数量</th>
+                <th class="py-2 px-2 font-medium text-right">单品销售额</th>
+                <th class="py-2 px-2 font-medium text-right">单品毛利</th>
+                <th class="py-2 px-2 font-medium">下单时间</th>
+                <th class="py-2 px-2 font-medium">发货仓库</th>
+                <th class="py-2 px-3 font-medium text-right">订单状态</th>
+              </tr>
+            </thead>
+            <tbody id="orderTableBody" class="divide-y divide-gray-100"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 区域3: SKU销量涨跌分析区 -->
+      <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-6 bg-white border border-gray-200 rounded-lg p-4 flex flex-col">
+          <div class="flex items-center justify-between mb-3">
+            <div class="flex items-center gap-2">
+              <h2 class="text-xs font-bold text-gray-900">区域3：SKU 销量趋势</h2>
+              <span id="activeTrendSkuBadge" class="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-mono rounded">--</span>
+            </div>
+            <div class="flex items-center bg-gray-100 rounded p-0.5 text-[11px]">
+              <button id="btnTrend7" onclick="setTrendDays(7)" class="px-2.5 py-0.5 rounded bg-white shadow-sm font-medium text-gray-800">近7天</button>
+              <button id="btnTrend30" onclick="setTrendDays(30)" class="px-2.5 py-0.5 rounded text-gray-500">近30天</button>
+            </div>
+          </div>
+          <div class="relative h-[240px] w-full flex-1">
+            <canvas id="skuTrendChart"></canvas>
+          </div>
+        </div>
+
+        <div class="lg:col-span-6 bg-white border border-gray-200 rounded-lg overflow-hidden flex flex-col">
+          <div class="px-4 py-2.5 border-b border-gray-200">
+            <h2 class="text-xs font-bold text-gray-900">SKU 环比涨跌分析（跌幅超 -20% 自动告警）</h2>
+          </div>
+          <div class="overflow-y-auto max-h-[270px] flex-1">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-gray-50 text-gray-500 border-b border-gray-200 sticky top-0">
+                <tr>
+                  <th class="py-2 px-3 font-medium">SKU货号</th>
+                  <th class="py-2 px-2 font-medium text-right">当期(7天)</th>
+                  <th class="py-2 px-2 font-medium text-right">上期(7天)</th>
+                  <th class="py-2 px-2 font-medium text-right">涨跌值</th>
+                  <th class="py-2 px-3 font-medium text-right">环比涨跌%</th>
+                </tr>
+              </thead>
+              <tbody id="momTableBody" class="divide-y divide-gray-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 区域4 & 区域5 -->
+      <section class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-5 bg-white border border-gray-200 rounded-lg p-4">
+          <h2 class="text-xs font-bold text-gray-900 mb-3">区域4：店铺质量指标监控（黑线为 Ozon 阈值）</h2>
+          <div id="qualityMetricsContainer" class="space-y-4"></div>
+        </div>
+        <div class="lg:col-span-7 bg-white border border-gray-200 rounded-lg p-4">
+          <h2 class="text-xs font-bold text-gray-900 mb-3">区域5：TOP 10 SKU 销量排行</h2>
+          <div class="relative h-[240px] w-full">
+            <canvas id="topSkuChart"></canvas>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- API 配置弹窗 -->
+  <div id="apiModal" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+    <div class="bg-white border border-gray-200 rounded-lg shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col">
+      <div class="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-gray-900">Ozon API 店铺绑定与管理</h3>
+        <button onclick="closeApiModal()" class="text-gray-400 hover:text-gray-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-4">
+        <!-- API 代理地址 / Base URL 配置 -->
+        <div class="bg-gray-50 border border-gray-200 rounded p-3 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <label for="inputApiBaseUrl" class="text-xs font-semibold text-gray-800">API 代理地址 / Base URL（可选，用于解决浏览器跨域 CORS 限制）</label>
+            <button type="button" id="btnResetBaseUrl" class="text-[11px] text-slate-600 hover:text-slate-900 underline">恢复官方默认</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <input id="inputApiBaseUrl" type="text" placeholder="https://api-seller.ozon.ru"
+              class="flex-1 px-2.5 py-1.5 text-xs font-mono bg-white border border-gray-300 rounded focus:outline-none focus:border-slate-500" />
+            <button type="button" id="btnSaveBaseUrl" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium rounded">
+              保存地址
+            </button>
+          </div>
+          <p class="text-[10px] text-gray-500 leading-relaxed">
+            本地双击打开（<code class="bg-white px-1 border border-gray-200 rounded">file://</code>）直接请求 Ozon 官方域名通常会触发浏览器 CORS 拦截；如需在浏览器中直连，可填入您的本地/云端反向代理地址（如 <code class="bg-white px-1 border border-gray-200 rounded">http://localhost:8787</code>）。
+          </p>
+        </div>
+
+        <!-- Tab 切换 -->
+        <div class="flex border-b border-gray-200 text-xs">
+          <button id="tabSingle" onclick="switchApiTab('single')" class="px-4 py-2 font-semibold border-b-2 border-slate-800 text-slate-900">单独添加</button>
+          <button id="tabBatch" onclick="switchApiTab('batch')" class="px-4 py-2 text-gray-500 border-b-2 border-transparent">批量导入 (CSV)</button>
+        </div>
+
+        <!-- 拉取范围 -->
+        <div class="flex flex-wrap items-center gap-3 text-xs">
+          <span class="text-gray-500">API 拉取范围:</span>
+          <label class="flex items-center gap-1"><input type="checkbox" name="apiScope" value="订单API" checked /> 订单API</label>
+          <label class="flex items-center gap-1"><input type="checkbox" name="apiScope" value="库存API" checked /> 库存API</label>
+          <label class="flex items-center gap-1"><input type="checkbox" name="apiScope" value="绩效API" checked /> 绩效API</label>
+          <label class="flex items-center gap-1"><input type="checkbox" name="apiScope" value="分析API" checked /> 分析API</label>
+        </div>
+
+        <!-- 单独添加表单 -->
+        <div id="panelSingleAdd" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input id="inputStoreName" type="text" placeholder="店铺名称 (如: 莫斯科店)" class="px-2.5 py-1.5 text-xs border border-gray-300 rounded focus:outline-none focus:border-slate-500" />
+            <input id="inputClientId" type="text" placeholder="Client-ID" class="px-2.5 py-1.5 text-xs font-mono border border-gray-300 rounded focus:outline-none focus:border-slate-500" />
+            <input id="inputApiKey" type="password" placeholder="API-Key" class="px-2.5 py-1.5 text-xs font-mono border border-gray-300 rounded focus:outline-none focus:border-slate-500" />
+          </div>
+          <button id="btnAddSingleStore" class="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium rounded">添加并拉取数据</button>
+        </div>
+
+        <!-- 批量添加表单 -->
+        <div id="panelBatchAdd" class="hidden space-y-2">
+          <textarea id="inputBatchText" rows="4" placeholder="每行一个店铺，格式：店铺名称,Client-ID,API-Key"
+            class="w-full px-2.5 py-2 text-xs font-mono border border-gray-300 rounded focus:outline-none focus:border-slate-500"></textarea>
+          <button id="btnAddBatchStores" class="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium rounded">批量导入并同步</button>
+        </div>
+
+        <!-- 已绑定店铺列表 -->
+        <div class="pt-2 border-t border-gray-200">
+          <div class="flex items-center justify-between mb-2">
+            <div class="text-xs font-bold text-gray-800">已绑定店铺 (<span id="modalStoreCount">0</span>)</div>
+            <button id="btnClearAllStores" class="hidden text-[11px] text-red-600 hover:underline">清空全部店铺</button>
+          </div>
+          <div id="boundStoresList" class="space-y-2"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- API 日志抽屉 -->
+  <div id="apiLogsDrawer" class="hidden fixed inset-0 z-50 bg-black/30 flex justify-end">
+    <div class="bg-white w-full max-w-md h-full shadow-xl flex flex-col">
+      <div class="px-4 py-3 border-b border-gray-200 flex items-center justify-between">
+        <h3 class="text-sm font-bold text-gray-900">API 同步日志</h3>
+        <button id="btnCloseLogsDrawer" class="text-gray-400 hover:text-gray-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div id="apiLogsList" class="flex-1 overflow-y-auto p-4 space-y-2 text-xs"></div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div id="toastBox" class="hidden fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded shadow-lg text-xs font-medium text-white"></div>
+
+  <script>
+    const STORAGE_KEY = 'ozon_bi_bound_stores_v2';
+    const BASE_URL_STORAGE_KEY = 'ozon_bi_api_base_url_v1';
+    const DEFAULT_BASE_URL = 'https://api-seller.ozon.ru';
+
+    // 1. 阶梯毛利规则
+    function getMarginRate(price) {
+      if (price < 10) return 0;
+      if (price < 15) return 0.05;
+      if (price < 20) return 0.10;
+      return 0.15;
+    }
+
+    function formatRub(val) {
+      return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(val) + ' ₽';
+    }
+
+    function nowTimeStr() {
+      const d = new Date();
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+    }
+
+    function maskSecret(val) {
+      if (!val || val.length <= 4) return '****';
+      return val.slice(0, 2) + '****' + val.slice(-4);
+    }
+
+    function getApiBaseUrl() {
+      const saved = (localStorage.getItem(BASE_URL_STORAGE_KEY) || DEFAULT_BASE_URL).trim();
+      return saved.replace(/\/+$/, '') || DEFAULT_BASE_URL;
+    }
+
+    function formatIsoDate(dateObj) {
+      return dateObj.toISOString().slice(0, 10);
+    }
+
+    // 真实 Ozon 订单状态映射
+    const STATUS_MAP = {
+      delivered: { label: '已送达', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+      delivering: { label: '配送中', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+      driver_pickup: { label: '司机已揽收', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+      awaiting_packaging: { label: '待打包', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+      awaiting_deliver: { label: '待发货', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+      awaiting_approve: { label: '待确认', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+      cancelled: { label: '已取消', cls: 'bg-red-50 text-red-700 border-red-200' },
+      not_accepted: { label: '未接收', cls: 'bg-red-50 text-red-700 border-red-200' },
+      sent_by_seller: { label: '卖家已发出', cls: 'bg-slate-100 text-slate-700 border-slate-200' }
+    };
+
+    function mapOrderStatus(statusCode) {
+      if (STATUS_MAP[statusCode]) return { code: statusCode, ...STATUS_MAP[statusCode] };
+      return { code: statusCode || 'unknown', label: statusCode || '未知状态', cls: 'bg-gray-50 text-gray-600 border-gray-200' };
+    }
+
+    // 2. 状态管理（零假数据）
+    let stores = [];
+    let skus = [];
+    let orders = [];
+    let analyticsBySku = {};
+    let apiLogs = [
+      {
+        time: nowTimeStr(),
+        store: '系统',
+        endpoint: '初始化',
+        status: 'OK',
+        msg: '工作台已就绪。当前无任何模拟/假数据，所有订单、库存与销量均直接调用 Ozon Seller API。'
+      }
+    ];
+    let lastApiErrors = [];
+
+    let state = {
+      role: 'ADMIN',
+      storeFilter: 'ALL',
+      dateFilter: '7D',
+      skuFilter: 'ALL',
+      productFilter: 'ALL',
+      orderSearch: '',
+      selectedTrendSku: '',
+      trendDays: 7,
+      refreshSec: 300,
+      countdown: 300
+    };
+
+    let skuTrendChart = null;
+    let topSkuChart = null;
+
+    function emptyMetrics() {
+      return {
+        cancelRate: null,
+        lateShipment: null,
+        returnRate: null,
+        negativeReviews: null,
+        storeRating: null
+      };
+    }
+
+    function saveStores() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stores));
+    }
+
+    function loadStores() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            stores = parsed.map(s => ({
+              ...s,
+              metrics: s.metrics && typeof s.metrics === 'object' ? s.metrics : emptyMetrics()
+            }));
+          }
+        }
+      } catch (e) {
+        stores = [];
+      }
+    }
+
+    async function ozonPost(store, path, body) {
+      const url = `${getApiBaseUrl()}${path}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Client-Id': String(store.clientId),
+          'Api-Key': String(store.apiKey),
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+
+      let payload = null;
+      const text = await res.text();
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch (e) {
+        payload = { raw: text };
+      }
+
+      if (!res.ok) {
+        const detail = payload?.message || payload?.error?.message || payload?.raw || res.statusText || '请求失败';
+        const err = new Error(`HTTP ${res.status}: ${detail} | 请求地址: ${url}`);
+        err.status = res.status;
+        err.url = url;
+        throw err;
+      }
+      return payload;
+    }
+
+    // 拉取真实 Ozon Seller API 数据
+    async function fetchAllStoresRealData(targetStores = null) {
+      const list = targetStores || (state.role === 'ADMIN' ? stores : stores.filter(s => s.id === state.role));
+      if (!list.length) {
+        renderAll();
+        return;
+      }
+
+      const icon = document.getElementById('syncIcon');
+      icon.classList.add('animate-spin');
+      document.getElementById('syncStatusText').textContent = '正在拉取真实 API...';
+
+      const newOrders = [];
+      const newSkuMap = new Map();
+      const newAnalytics = {};
+      const errors = [];
+
+      const now = new Date();
+      const since30 = new Date(now);
+      since30.setDate(since30.getDate() - 30);
+      const sinceIso = since30.toISOString();
+      const toIso = now.toISOString();
+      const dateFrom = formatIsoDate(since30);
+      const dateTo = formatIsoDate(now);
+
+      for (const store of list) {
+        const scopes = store.scopes || ['订单API', '库存API', '绩效API', '分析API'];
+
+        if (scopes.includes('订单API')) {
+          try {
+            const data = await ozonPost(store, '/v3/posting/fbs/list', {
+              dir: 'DESC',
+              filter: { since: sinceIso, to: toIso },
+              limit: 100,
+              offset: 0,
+              with: { analytics_data: true, financial_data: true }
+            });
+            const postings = data?.result?.postings || [];
+            let cancelledCount = 0;
+
+            postings.forEach(p => {
+              const stCode = p.status || '';
+              if (stCode === 'cancelled') cancelledCount++;
+              const statusObj = mapOrderStatus(stCode);
+              const dtStr = p.in_process_at || p.created_at || '';
+              const dt = dtStr ? new Date(dtStr) : null;
+              const daysAgo = dt ? Math.max(0, Math.floor((Date.now() - dt.getTime()) / 86400000)) : 0;
+              const timeStr = dt
+                ? `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`
+                : '--';
+              const warehouse = p.analytics_data?.warehouse_name || (p.warehouse_id ? `仓库 #${p.warehouse_id}` : '--');
+              const products = p.products || [];
+
+              products.forEach(prod => {
+                const offerId = prod.offer_id || String(prod.sku || '');
+                const skuCode = String(prod.sku || '');
+                const name = prod.name || offerId;
+                const qty = Number(prod.quantity || 0);
+                const unitPrice = Number(prod.price || 0);
+
+                newOrders.push({
+                  orderNo: p.posting_number || '--',
+                  store: store.id,
+                  article: offerId,
+                  skuCode,
+                  name,
+                  qty,
+                  unitPrice,
+                  daysAgo,
+                  timeStr,
+                  warehouse,
+                  status: statusObj
+                });
+
+                const key = `${store.id}::${offerId}`;
+                if (!newSkuMap.has(key)) {
+                  newSkuMap.set(key, {
+                    article: offerId,
+                    skuCode,
+                    store: store.id,
+                    name,
+                    price: unitPrice,
+                    curr7d: 0,
+                    prev7d: 0,
+                    stock: null
+                  });
+                }
+              });
+            });
+
+            store.metrics = {
+              ...emptyMetrics(),
+              ...(store.metrics || {}),
+              cancelRate: postings.length > 0 ? Number(((cancelledCount / postings.length) * 100).toFixed(1)) : 0
+            };
+
+            apiLogs.unshift({
+              time: nowTimeStr(),
+              store: store.id,
+              endpoint: 'POST /v3/posting/fbs/list',
+              status: 'OK',
+              msg: `成功拉取 ${postings.length} 条真实订单记录。`
+            });
+          } catch (err) {
+            const msg = `订单拉取失败 (${err.message})`;
+            errors.push(`[${store.id}] ${msg}`);
+            const hint = err.status === 404
+              ? '（404 说明已连上服务器但路径不存在：请检查【API配置】里的 Base URL 是否多填了 /v3 或路径，官方默认应仅填 https://api-seller.ozon.ru）'
+              : '（若为 Failed to fetch，通常是浏览器 CORS 限制，请在 API配置 中设置代理地址）';
+            apiLogs.unshift({
+              time: nowTimeStr(),
+              store: store.id,
+              endpoint: 'POST /v3/posting/fbs/list',
+              status: 'ERR',
+              msg: `${err.message} ${hint}`
+            });
+          }
+        }
+
+        if (scopes.includes('库存API')) {
+          try {
+            const data = await ozonPost(store, '/v4/product/info/stocks', {
+              filter: { visibility: 'ALL' },
+              limit: 100
+            });
+            const items = data?.result?.items || data?.items || [];
+            items.forEach(item => {
+              const offerId = item.offer_id || String(item.product_id || '');
+              const key = `${store.id}::${offerId}`;
+              const presentSum = (item.stocks || []).reduce((acc, s) => acc + Number(s.present || 0), 0);
+              const existing = newSkuMap.get(key);
+              if (existing) {
+                existing.stock = presentSum;
+              } else {
+                newSkuMap.set(key, {
+                  article: offerId,
+                  skuCode: String(item.product_id || ''),
+                  store: store.id,
+                  name: offerId,
+                  price: 0,
+                  curr7d: 0,
+                  prev7d: 0,
+                  stock: presentSum
+                });
+              }
+            });
+
+            apiLogs.unshift({
+              time: nowTimeStr(),
+              store: store.id,
+              endpoint: 'POST /v4/product/info/stocks',
+              status: 'OK',
+              msg: `成功拉取 ${items.length} 个商品库存记录。`
+            });
+          } catch (err) {
+            const msg = `库存拉取失败 (${err.message})`;
+            errors.push(`[${store.id}] ${msg}`);
+            apiLogs.unshift({
+              time: nowTimeStr(),
+              store: store.id,
+              endpoint: 'POST /v4/product/info/stocks',
+              status: 'ERR',
+              msg: err.message
+            });
+          }
+        }
+
+        if (scopes.includes('分析API')) {
+          try {
+            const data = await ozonPost(store, '/v1/analytics/data', {
+              date_from: dateFrom,
+              date_to: dateTo,
+              metrics: ['ordered_units', 'revenue'],
+              dimension: ['sku', 'day'],
+              limit: 1000,
+              offset: 0
+            });
+            const rows = data?.result?.data || [];
+            const d7Ago = new Date(now);
+            d7Ago.setDate(d7Ago.getDate() - 7);
+            const d14Ago = new Date(now);
+            d14Ago.setDate(d14Ago.getDate() - 14);
+            const str7 = formatIsoDate(d7Ago);
+            const str14 = formatIsoDate(d14Ago);
+
+            rows.forEach(r => {
+              const skuId = String(r.dimensions?.[0]?.id || '');
+              const dayStr = r.dimensions?.[1]?.id || '';
+              const units = Number(r.metrics?.[0] || 0);
+              const revenue = Number(r.metrics?.[1] || 0);
+              if (!skuId || !dayStr) return;
+
+              if (!newAnalytics[skuId]) newAnalytics[skuId] = {};
+              newAnalytics[skuId][dayStr] = { units, revenue };
+
+              for (const k of newSkuMap.values()) {
+                if (k.store === store.id && (k.skuCode === skuId || k.article === skuId)) {
+                  if (dayStr > str7) k.curr7d += units;
+                  else if (dayStr > str14) k.prev7d += units;
+                }
+              }
+            });
+
+            apiLogs.unshift({
+              time: nowTimeStr(),
+              store: store.id,
+              endpoint: 'POST /v1/analytics/data',
+              status: 'OK',
+              msg: `成功拉取 ${rows.length} 条分析统计明细。`
+            });
+          } catch (err) {
+            const msg = `分析数据拉取失败 (${err.message})`;
+            errors.push(`[${store.id}] ${msg}`);
+            apiLogs.unshift({
+              time: nowTimeStr(),
+              store: store.id,
+              endpoint: 'POST /v1/analytics/data',
+              status: 'ERR',
+              msg: err.message
+            });
+          }
+        }
+      }
+
+      if (!Object.keys(newAnalytics).length && newOrders.length > 0) {
+        newOrders.forEach(o => {
+          const key = `${o.store}::${o.article}`;
+          const skuObj = newSkuMap.get(key);
+          if (skuObj) {
+            if (o.daysAgo <= 7) skuObj.curr7d += o.qty;
+            else if (o.daysAgo <= 14) skuObj.prev7d += o.qty;
+          }
+        });
+      }
+
+      orders = newOrders;
+      skus = Array.from(newSkuMap.values());
+      analyticsBySku = newAnalytics;
+      lastApiErrors = errors;
+
+      if (!skus.some(k => k.article === state.selectedTrendSku)) {
+        state.selectedTrendSku = skus.length ? skus[0].article : '';
+      }
+
+      icon.classList.remove('animate-spin');
+      updateSyncClock();
+      state.countdown = state.refreshSec || 300;
+      populateControls();
+      renderAll();
+
+      if (errors.length > 0) {
+        showToast(`同步完成，但有 ${errors.length} 项接口报错，请查看日志`, true);
+      } else {
+        showToast(`实时同步完成，共获取 ${orders.length} 条订单 / ${skus.length} 个 SKU`);
+      }
+    }
+
+    function getCheckedScopes() {
+      return Array.from(document.querySelectorAll('input[name="apiScope"]:checked')).map(el => el.value);
+    }
+
+    // 3. UI 辅助函数
+    let toastTimer = null;
+    function showToast(msg, isError = false) {
+      const box = document.getElementById('toastBox');
+      box.textContent = msg;
+      box.className = `fixed bottom-5 right-5 z-[60] px-4 py-2.5 rounded shadow-lg text-xs font-medium text-white ${isError ? 'bg-red-600' : 'bg-slate-800'}`;
+      box.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
+    }
+
+    function openApiModal(tab = 'single') {
+      document.getElementById('apiModal').classList.remove('hidden');
+      switchApiTab(tab);
+      renderBoundStores();
+    }
+
+    function closeApiModal() {
+      document.getElementById('apiModal').classList.add('hidden');
+    }
+
+    function switchApiTab(tab) {
+      const isSingle = tab === 'single';
+      document.getElementById('panelSingleAdd').classList.toggle('hidden', !isSingle);
+      document.getElementById('panelBatchAdd').classList.toggle('hidden', isSingle);
+      document.getElementById('tabSingle').className = `px-4 py-2 text-xs border-b-2 ${isSingle ? 'font-semibold border-slate-800 text-slate-900' : 'text-gray-500 border-transparent'}`;
+      document.getElementById('tabBatch').className = `px-4 py-2 text-xs border-b-2 ${!isSingle ? 'font-semibold border-slate-800 text-slate-900' : 'text-gray-500 border-transparent'}`;
+    }
+
+    function updateSyncClock() {
+      document.getElementById('lastSyncTime').textContent = nowTimeStr();
+    }
+
+    function setTrendDays(days) {
+      state.trendDays = days;
+      document.getElementById('btnTrend7').className = days === 7 ? 'px-2.5 py-0.5 rounded bg-white shadow-sm font-medium text-gray-800' : 'px-2.5 py-0.5 rounded text-gray-500';
+      document.getElementById('btnTrend30').className = days === 30 ? 'px-2.5 py-0.5 rounded bg-white shadow-sm font-medium text-gray-800' : 'px-2.5 py-0.5 rounded text-gray-500';
+      renderZone3Trend();
+    }
+
+    window.selectSkuForTrend = function(article) {
+      state.selectedTrendSku = article;
+      renderZone3Trend();
+      renderZone3MoM();
+    };
+
+    // 4. 下拉控件填充与数据筛选
+    function populateControls() {
+      const roleSelect = document.getElementById('roleSelect');
+      roleSelect.innerHTML = `<option value="ADMIN">视角：全部店铺（管理员）</option>` +
+        stores.map(s => `<option value="${s.id}">店铺账号：${s.id}</option>`).join('');
+      if (state.role !== 'ADMIN' && !stores.some(s => s.id === state.role)) state.role = 'ADMIN';
+      roleSelect.value = state.role;
+
+      const allowedIds = state.role === 'ADMIN' ? stores.map(s => s.id) : [state.role];
+      const storeSelect = document.getElementById('filterStore');
+      storeSelect.innerHTML = `<option value="ALL">全部店铺</option>` +
+        stores.filter(s => allowedIds.includes(s.id)).map(s => `<option value="${s.id}">${s.id}</option>`).join('');
+      if (state.storeFilter !== 'ALL' && !allowedIds.includes(state.storeFilter)) state.storeFilter = 'ALL';
+      storeSelect.value = state.storeFilter;
+
+      const skuList = skus.filter(k => allowedIds.includes(k.store) && (state.storeFilter === 'ALL' || k.store === state.storeFilter));
+      const skuSelect = document.getElementById('filterSku');
+      skuSelect.innerHTML = `<option value="ALL">全部货号</option>` +
+        skuList.map(k => `<option value="${k.article}">${k.article}</option>`).join('');
+      skuSelect.value = state.skuFilter;
+
+      const prodNames = Array.from(new Set(skuList.map(k => k.name)));
+      const prodSelect = document.getElementById('filterProduct');
+      prodSelect.innerHTML = `<option value="ALL">全部商品</option>` +
+        prodNames.map(n => `<option value="${n}">${n}</option>`).join('');
+      prodSelect.value = state.productFilter;
+    }
+
+    function getFilteredOrders() {
+      const allowedIds = state.role === 'ADMIN' ? stores.map(s => s.id) : [state.role];
+      const maxDays = state.dateFilter === 'TODAY' ? 0 : (state.dateFilter === '7D' ? 7 : 30);
+      const q = state.orderSearch.trim().toLowerCase();
+
+      return orders.filter(o => {
+        if (!allowedIds.includes(o.store)) return false;
+        if (state.storeFilter !== 'ALL' && o.store !== state.storeFilter) return false;
+        if (o.daysAgo > maxDays) return false;
+        if (state.skuFilter !== 'ALL' && o.article !== state.skuFilter) return false;
+        if (state.productFilter !== 'ALL' && o.name !== state.productFilter) return false;
+        if (q && !o.orderNo.toLowerCase().includes(q) && !o.article.toLowerCase().includes(q) && !o.name.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+
+    // 5. 核心渲染函数
+    function renderAll() {
+      const hasStores = stores.length > 0;
+      document.getElementById('storeCountBadge').textContent = stores.length;
+      document.getElementById('modalStoreCount').textContent = stores.length;
+      document.getElementById('btnClearAllStores').classList.toggle('hidden', !hasStores);
+
+      const errBanner = document.getElementById('apiErrorBanner');
+      if (lastApiErrors.length > 0) {
+        errBanner.classList.remove('hidden');
+        document.getElementById('apiErrorBannerMsg').textContent =
+          lastApiErrors.slice(0, 2).join('；') + (lastApiErrors.length > 2 ? ` 等共 ${lastApiErrors.length} 项错误。` : '。');
+      } else {
+        errBanner.classList.add('hidden');
+      }
+
+      const syncDot = document.getElementById('syncDot');
+      const syncText = document.getElementById('syncStatusText');
+      if (hasStores) {
+        if (lastApiErrors.length > 0) {
+          syncDot.className = 'w-1.5 h-1.5 rounded-full bg-red-500';
+          syncText.textContent = `同步异常 (${lastApiErrors.length} 项错误)`;
+        } else {
+          syncDot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-500';
+          syncText.textContent = `已连接 (${stores.length} 个店铺)`;
+        }
+        document.getElementById('emptyStateBanner').classList.add('hidden');
+        document.getElementById('dashboardContent').classList.remove('hidden');
+      } else {
+        syncDot.className = 'w-1.5 h-1.5 rounded-full bg-gray-400';
+        syncText.textContent = '待绑定店铺';
+        document.getElementById('emptyStateBanner').classList.remove('hidden');
+        document.getElementById('dashboardContent').classList.add('hidden');
+      }
+
+      renderBoundStores();
+      renderApiLogs();
+
+      if (hasStores) {
+        const filteredOrders = getFilteredOrders();
+        renderZone1KPIs(filteredOrders);
+        renderZone2Orders(filteredOrders);
+        renderZone3Trend();
+        renderZone3MoM();
+        renderZone4Quality();
+        renderZone5TopSku();
+      } else {
+        if (skuTrendChart) { skuTrendChart.destroy(); skuTrendChart = null; }
+        if (topSkuChart) { topSkuChart.destroy(); topSkuChart = null; }
+      }
+      lucide.createIcons();
+    }
+
+    function renderZone1KPIs(filteredOrders) {
+      document.getElementById('kpiStoreName').textContent = state.storeFilter === 'ALL' ? (state.role === 'ADMIN' ? '全部店铺' : state.role) : state.storeFilter;
+      const totalOrders = filteredOrders.length;
+      let totalSales = 0, totalProfit = 0, todayQty = 0, todayRev = 0;
+
+      filteredOrders.forEach(o => {
+        const rev = o.unitPrice * o.qty;
+        totalSales += rev;
+        totalProfit += rev * getMarginRate(o.unitPrice);
+        if (o.daysAgo === 0) {
+          todayQty += o.qty;
+          todayRev += rev;
+        }
+      });
+
+      const avgMargin = totalSales > 0 ? (totalProfit / totalSales) * 100 : 0;
+      const allowedIds = state.role === 'ADMIN' ? stores.map(s => s.id) : [state.role];
+      const relevantStores = stores.filter(s => allowedIds.includes(s.id) && (state.storeFilter === 'ALL' || s.id === state.storeFilter));
+      const activeSkusCount = skus.filter(k => relevantStores.some(s => s.id === k.store)).length;
+      const cancelRates = relevantStores.map(st => st.metrics?.cancelRate).filter(v => typeof v === 'number');
+      const avgCancel = cancelRates.length ? cancelRates.reduce((a, b) => a + b, 0) / cancelRates.length : null;
+
+      document.getElementById('kpiTotalOrders').textContent = totalOrders;
+      document.getElementById('kpiTotalSales').textContent = formatRub(totalSales);
+      document.getElementById('kpiActiveSkus').textContent = activeSkusCount;
+      document.getElementById('kpiTodaySales').textContent = `${todayQty} 件`;
+      document.getElementById('kpiTodayRev').textContent = formatRub(todayRev);
+      document.getElementById('kpiGrossProfit').textContent = formatRub(totalProfit);
+      document.getElementById('kpiMarginRate').textContent = `平均毛利率: ${avgMargin.toFixed(1)}%`;
+
+      const cancelBadge = document.getElementById('kpiCancelBadge');
+      const banner = document.getElementById('anomalyBanner');
+      const storeCard = document.getElementById('cardStoreName');
+
+      if (avgCancel === null) {
+        cancelBadge.className = 'text-[10px] text-gray-400 mt-1 tabular-nums';
+        cancelBadge.textContent = '取消率: 暂无数据';
+        banner.classList.add('hidden');
+        storeCard.className = 'bg-white border border-gray-200 rounded p-3 flex flex-col justify-between';
+      } else if (avgCancel > 2.5) {
+        cancelBadge.className = 'text-[10px] text-red-600 font-bold mt-1 tabular-nums flex items-center gap-1';
+        cancelBadge.innerHTML = `<i data-lucide="alert-triangle" class="w-3 h-3"></i> 取消率: ${avgCancel.toFixed(1)}% (&gt;2.5%)`;
+        banner.classList.remove('hidden');
+        document.getElementById('anomalyBannerText').textContent = `取消率 ${avgCancel.toFixed(1)}% 超过平台阈值 2.5%`;
+        storeCard.className = 'bg-red-50/40 border border-red-300 rounded p-3 flex flex-col justify-between';
+      } else {
+        cancelBadge.className = 'text-[10px] text-emerald-600 font-medium mt-1 tabular-nums';
+        cancelBadge.textContent = `取消率: ${avgCancel.toFixed(1)}% (正常)`;
+        banner.classList.add('hidden');
+        storeCard.className = 'bg-white border border-gray-200 rounded p-3 flex flex-col justify-between';
+      }
+    }
+
+    function renderZone2Orders(filteredOrders) {
+      const tbody = document.getElementById('orderTableBody');
+      if (!filteredOrders.length) {
+        tbody.innerHTML = `<tr><td colspan="10" class="py-10 text-center text-gray-400">当前筛选条件下暂无真实订单数据</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filteredOrders.map(o => {
+        const rev = o.unitPrice * o.qty;
+        const rate = getMarginRate(o.unitPrice);
+        const profit = rev * rate;
+        return `
+          <tr class="hover:bg-gray-50">
+            <td class="py-2 px-3 font-mono text-gray-600 whitespace-nowrap">${o.orderNo}</td>
+            <td class="py-2 px-2">
+              <button onclick="selectSkuForTrend('${o.article}')" class="font-mono font-semibold text-slate-800 hover:underline">${o.article}</button>
+            </td>
+            <td class="py-2 px-2 font-mono text-gray-500">${o.skuCode}</td>
+            <td class="py-2 px-2 max-w-[200px] truncate" title="${o.name}">${o.name}</td>
+            <td class="py-2 px-2 text-right font-medium tabular-nums">${o.qty}</td>
+            <td class="py-2 px-2 text-right font-semibold tabular-nums">${formatRub(rev)}</td>
+            <td class="py-2 px-2 text-right tabular-nums text-emerald-700">${formatRub(profit)} <span class="text-[10px] text-gray-400">(${(rate * 100).toFixed(0)}%)</span></td>
+            <td class="py-2 px-2 text-gray-500 whitespace-nowrap tabular-nums">${o.timeStr}</td>
+            <td class="py-2 px-2 text-gray-600 whitespace-nowrap">${o.warehouse}</td>
+            <td class="py-2 px-3 text-right">
+              <span class="inline-block px-2 py-0.5 text-[10px] rounded border ${o.status.cls}">${o.status.label}</span>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderZone3Trend() {
+      const sku = skus.find(k => k.article === state.selectedTrendSku);
+      const ctx = document.getElementById('skuTrendChart').getContext('2d');
+      if (skuTrendChart) { skuTrendChart.destroy(); skuTrendChart = null; }
+      if (!sku) {
+        document.getElementById('activeTrendSkuBadge').textContent = '--';
+        return;
+      }
+      document.getElementById('activeTrendSkuBadge').textContent = `${sku.article} (${sku.price} ₽)`;
+
+      const days = state.trendDays;
+      const labels = [];
+      const dataPoints = [];
+      const skuAnalytics = analyticsBySku[sku.skuCode] || analyticsBySku[sku.article] || {};
+
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        const iso = formatIsoDate(d);
+        labels.push(`${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+
+        if (skuAnalytics[iso]) {
+          dataPoints.push(skuAnalytics[iso].units);
+        } else {
+          const realQty = orders
+            .filter(o => o.article === sku.article && o.store === sku.store && o.daysAgo === i)
+            .reduce((s, o) => s + o.qty, 0);
+          dataPoints.push(realQty);
+        }
+      }
+
+      skuTrendChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: `${sku.article} 销量`,
+            data: dataPoints,
+            borderColor: '#334155',
+            backgroundColor: 'rgba(51, 65, 85, 0.08)',
+            borderWidth: 2,
+            pointRadius: days === 7 ? 4 : 2,
+            pointBackgroundColor: '#334155',
+            fill: true,
+            tension: 0.25
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: '#1e293b',
+              titleFont: { size: 11 },
+              bodyFont: { size: 11 },
+              callbacks: { label: (ctx) => `销量：${ctx.parsed.y} 件` }
+            }
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#64748b' } },
+            y: { beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { font: { size: 10 }, color: '#64748b', precision: 0 } }
+          }
+        }
+      });
+    }
+
+    function renderZone3MoM() {
+      const allowedIds = state.role === 'ADMIN' ? stores.map(s => s.id) : [state.role];
+      const list = skus.filter(k => allowedIds.includes(k.store) && (state.storeFilter === 'ALL' || k.store === state.storeFilter));
+
+      const tbody = document.getElementById('momTableBody');
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-gray-400">暂无 SKU 真实销量数据</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map(k => {
+        const diff = k.curr7d - k.prev7d;
+        const pct = k.prev7d > 0 ? (diff / k.prev7d) * 100 : (k.curr7d > 0 ? 100 : 0);
+        const isPos = diff >= 0;
+        const isAlert = k.prev7d > 0 && pct < -20;
+        const isSel = k.article === state.selectedTrendSku;
+
+        return `
+          <tr onclick="selectSkuForTrend('${k.article}')" class="cursor-pointer hover:bg-gray-50 ${isSel ? 'selected-row' : ''}">
+            <td class="py-2 px-3 font-mono font-medium text-slate-800 whitespace-nowrap">
+              ${k.article}
+              ${isAlert ? `<span class="ml-1 inline-block px-1 py-0.5 text-[9px] font-sans font-bold bg-red-100 text-red-700 rounded">滞销告警</span>` : ''}
+            </td>
+            <td class="py-2 px-2 text-right font-semibold tabular-nums">${k.curr7d}</td>
+            <td class="py-2 px-2 text-right text-gray-500 tabular-nums">${k.prev7d}</td>
+            <td class="py-2 px-2 text-right font-medium tabular-nums ${isPos ? 'text-emerald-600' : 'text-red-600'}">
+              ${isPos ? '+' : ''}${diff}
+            </td>
+            <td class="py-2 px-3 text-right font-bold tabular-nums ${isPos ? 'text-emerald-600' : 'text-red-600'}">
+              ${isPos ? '+' : ''}${pct.toFixed(1)}%
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderZone4Quality() {
+      const allowedIds = state.role === 'ADMIN' ? stores.map(s => s.id) : [state.role];
+      const relevant = stores.filter(s => allowedIds.includes(s.id) && (state.storeFilter === 'ALL' || s.id === state.storeFilter));
+      const avgOrNull = (key) => {
+        const vals = relevant.map(st => st.metrics?.[key]).filter(v => typeof v === 'number');
+        return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+      };
+
+      const items = [
+        { label: '订单取消率（基于真实订单计算）', val: avgOrNull('cancelRate'), unit: '%', threshold: 2.5, max: 5, higherBad: true },
+        { label: '迟发率', val: avgOrNull('lateShipment'), unit: '%', threshold: 5.0, max: 10, higherBad: true },
+        { label: '退货率', val: avgOrNull('returnRate'), unit: '%', threshold: 3.0, max: 6, higherBad: true },
+        { label: '差评数量', val: avgOrNull('negativeReviews'), unit: ' 条', threshold: 10, max: 20, higherBad: true },
+        { label: '店铺评级', val: avgOrNull('storeRating'), unit: ' / 5', threshold: 4.5, max: 5, higherBad: false }
+      ];
+
+      document.getElementById('qualityMetricsContainer').innerHTML = items.map(m => {
+        if (m.val === null) {
+          return `
+            <div>
+              <div class="flex items-center justify-between text-xs mb-1.5">
+                <span class="font-medium text-gray-800">${m.label}</span>
+                <span class="text-[10px] text-gray-400">暂无 API 返回数据（未填充假数据）</span>
+              </div>
+              <div class="relative w-full h-2.5 bg-gray-100 rounded-full overflow-visible">
+                <div class="threshold-marker" style="left: ${Math.min(100, (m.threshold / m.max) * 100)}%"></div>
+              </div>
+            </div>
+          `;
+        }
+        const isBad = m.higherBad ? m.val > m.threshold : m.val < m.threshold;
+        const barPct = Math.min(100, (m.val / m.max) * 100);
+        const thPct = Math.min(100, (m.threshold / m.max) * 100);
+
+        return `
+          <div>
+            <div class="flex items-center justify-between text-xs mb-1.5">
+              <span class="font-medium text-gray-800">${m.label}</span>
+              <div class="flex items-center gap-2 tabular-nums">
+                <span class="text-[10px] text-gray-400">阈值: ${m.higherBad ? '≤' : '≥'}${m.threshold}${m.unit}</span>
+                <span class="font-bold ${isBad ? 'text-red-600' : 'text-emerald-600'}">
+                  ${m.unit === ' / 5' ? m.val.toFixed(1) : m.val.toFixed(m.unit === '%' ? 1 : 0)}${m.unit}
+                </span>
+                <span class="px-1.5 py-0.5 text-[9px] font-bold rounded ${isBad ? 'bg-red-100 text-red-700' : 'bg-emerald-50 text-emerald-700'}">
+                  ${isBad ? '预警' : '正常'}
+                </span>
+              </div>
+            </div>
+            <div class="relative w-full h-2.5 bg-gray-100 rounded-full overflow-visible">
+              <div class="h-full rounded-full transition-all duration-300 ${isBad ? 'bg-red-500' : 'bg-emerald-500'}" style="width: ${barPct}%"></div>
+              <div class="threshold-marker" style="left: ${thPct}%" title="Ozon 平台阈值: ${m.threshold}${m.unit}"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderZone5TopSku() {
+      const ctx = document.getElementById('topSkuChart').getContext('2d');
+      if (topSkuChart) { topSkuChart.destroy(); topSkuChart = null; }
+      const allowedIds = state.role === 'ADMIN' ? stores.map(s => s.id) : [state.role];
+      const topList = skus
+        .filter(k => allowedIds.includes(k.store) && (state.storeFilter === 'ALL' || k.store === state.storeFilter))
+        .sort((a, b) => b.curr7d - a.curr7d)
+        .slice(0, 10);
+
+      if (!topList.length) return;
+
+      topSkuChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: topList.map(k => k.article),
+          datasets: [{
+            label: '近7天销量',
+            data: topList.map(k => k.curr7d),
+            backgroundColor: '#334155',
+            borderRadius: 3
+          }]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { font: { size: 10 }, color: '#64748b', precision: 0 } },
+            y: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#334155' } }
+          }
+        }
+      });
+    }
+
+    function renderBoundStores() {
+      const box = document.getElementById('boundStoresList');
+      if (!stores.length) {
+        box.innerHTML = `<div class="text-xs text-gray-400 text-center py-4 bg-gray-50 rounded border border-dashed border-gray-200">暂无已绑定店铺</div>`;
+        return;
+      }
+      box.innerHTML = stores.map((s, idx) => `
+        <div class="flex items-center justify-between gap-2 px-3 py-2 bg-gray-50 border border-gray-200 rounded text-xs">
+          <div>
+            <div class="font-semibold text-gray-800">${s.id}</div>
+            <div class="text-[10px] font-mono text-gray-500">Client-ID: ${s.clientId} | Key: ${maskSecret(s.apiKey)}</div>
+          </div>
+          <button onclick="deleteStore(${idx})" class="px-2 py-1 text-[11px] text-red-600 hover:bg-red-50 border border-red-200 rounded">删除</button>
+        </div>
+      `).join('');
+    }
+
+    window.deleteStore = function(index) {
+      const target = stores[index];
+      if (!target) return;
+      stores.splice(index, 1);
+      saveStores();
+      orders = orders.filter(o => o.store !== target.id);
+      skus = skus.filter(k => k.store !== target.id);
+      apiLogs.unshift({
+        time: nowTimeStr(),
+        store: target.id,
+        endpoint: 'API连接管理',
+        status: 'WARN',
+        msg: '已移除店铺 API 连接，关联数据已实时清理。'
+      });
+      populateControls();
+      renderAll();
+      showToast(`已删除店铺：${target.id}`);
+    };
+
+    function renderApiLogs() {
+      const errCount = apiLogs.filter(l => l.status === 'ERR').length;
+      const badge = document.getElementById('logErrorBadge');
+      badge.textContent = errCount;
+      badge.classList.toggle('hidden', errCount === 0);
+
+      document.getElementById('apiLogsList').innerHTML = apiLogs.map(l => {
+        const cls = l.status === 'OK' ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+          : (l.status === 'ERR' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-amber-50 text-amber-700 border-amber-200');
+        return `
+          <div class="p-2.5 bg-gray-50 border border-gray-200 rounded space-y-1">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-gray-800">[${l.store}] ${l.endpoint}</span>
+              <span class="px-1.5 py-0.5 text-[9px] font-bold rounded border ${cls}">${l.status}</span>
+            </div>
+            <div class="text-gray-600 break-words">${l.msg}</div>
+            <div class="text-[10px] text-gray-400 tabular-nums">${l.time}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function triggerSync() {
+      if (!stores.length) {
+        showToast('请先添加至少一个 Ozon 店铺 API', true);
+        return;
+      }
+      fetchAllStoresRealData();
+    }
+
+    // 定时自动刷新倒计时
+    setInterval(() => {
+      if (!state.refreshSec || !stores.length) return;
+      state.countdown--;
+      if (state.countdown <= 0) {
+        state.countdown = state.refreshSec;
+        triggerSync();
+      }
+      const m = String(Math.floor(state.countdown / 60)).padStart(2, '0');
+      const s = String(state.countdown % 60).padStart(2, '0');
+      document.getElementById('countdownText').textContent = `${m}:${s}`;
+    }, 1000);
+
+    // 事件绑定
+    document.getElementById('roleSelect').addEventListener('change', (e) => {
+      state.role = e.target.value;
+      populateControls();
+      renderAll();
+    });
+    document.getElementById('refreshSelect').addEventListener('change', (e) => {
+      state.refreshSec = Number(e.target.value);
+      state.countdown = state.refreshSec || 300;
+      document.getElementById('countdownText').textContent = state.refreshSec ? `${String(Math.floor(state.refreshSec / 60)).padStart(2, '0')}:00` : '手动';
+    });
+    document.getElementById('filterStore').addEventListener('change', (e) => {
+      state.storeFilter = e.target.value;
+      populateControls();
+      renderAll();
+    });
+    document.getElementById('filterDate').addEventListener('change', (e) => {
+      state.dateFilter = e.target.value;
+      renderAll();
+    });
+    document.getElementById('filterSku').addEventListener('change', (e) => {
+      state.skuFilter = e.target.value;
+      renderAll();
+    });
+    document.getElementById('filterProduct').addEventListener('change', (e) => {
+      state.productFilter = e.target.value;
+      renderAll();
+    });
+    document.getElementById('orderSearchInput').addEventListener('input', (e) => {
+      state.orderSearch = e.target.value;
+      renderZone2Orders(getFilteredOrders());
+    });
+
+    // API 代理地址保存与重置
+    document.getElementById('btnSaveBaseUrl').addEventListener('click', () => {
+      const val = document.getElementById('inputApiBaseUrl').value.trim().replace(/\/+$/, '');
+      localStorage.setItem(BASE_URL_STORAGE_KEY, val || DEFAULT_BASE_URL);
+      document.getElementById('inputApiBaseUrl').value = getApiBaseUrl();
+      showToast(`已保存 API 地址：${getApiBaseUrl()}`);
+    });
+    document.getElementById('btnResetBaseUrl').addEventListener('click', () => {
+      localStorage.setItem(BASE_URL_STORAGE_KEY, DEFAULT_BASE_URL);
+      document.getElementById('inputApiBaseUrl').value = DEFAULT_BASE_URL;
+      showToast(`已恢复官方默认地址：${DEFAULT_BASE_URL}`);
+    });
+
+    // 单独添加店铺
+    document.getElementById('btnAddSingleStore').addEventListener('click', async () => {
+      const name = document.getElementById('inputStoreName').value.trim();
+      const cid = document.getElementById('inputClientId').value.trim();
+      const key = document.getElementById('inputApiKey').value.trim();
+      if (!name || !cid || !key) {
+        showToast('请完整填写店铺名称、Client-ID 和 API-Key', true);
+        return;
+      }
+      if (stores.some(s => s.id === name)) {
+        showToast('已存在同名店铺，请更换店铺名称', true);
+        return;
+      }
+      const scopes = getCheckedScopes();
+      stores.push({
+        id: name,
+        clientId: cid,
+        apiKey: key,
+        scopes: scopes.length ? scopes : ['订单API'],
+        metrics: emptyMetrics()
+      });
+      saveStores();
+      document.getElementById('inputStoreName').value = '';
+      document.getElementById('inputClientId').value = '';
+      document.getElementById('inputApiKey').value = '';
+      populateControls();
+      renderAll();
+      await fetchAllStoresRealData();
+    });
+
+    // 批量添加店铺
+    document.getElementById('btnAddBatchStores').addEventListener('click', async () => {
+      const raw = document.getElementById('inputBatchText').value.trim();
+      if (!raw) {
+        showToast('请输入 CSV 格式的店铺信息', true);
+        return;
+      }
+      const scopes = getCheckedScopes();
+      const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+      let added = 0;
+      lines.forEach(line => {
+        const [name, cid, key] = line.split(',').map(s => s?.trim());
+        if (name && cid && key && !stores.some(s => s.id === name)) {
+          stores.push({
+            id: name,
+            clientId: cid,
+            apiKey: key,
+            scopes: scopes.length ? scopes : ['订单API'],
+            metrics: emptyMetrics()
+          });
+          added++;
+        }
+      });
+      if (added > 0) {
+        saveStores();
+        document.getElementById('inputBatchText').value = '';
+        populateControls();
+        renderAll();
+        await fetchAllStoresRealData();
+      } else {
+        showToast('未识别到有效的新增店铺（请检查格式或重复名称）', true);
+      }
+    });
+
+    // 清空全部店铺
+    document.getElementById('btnClearAllStores').addEventListener('click', () => {
+      if (!stores.length) return;
+      stores = [];
+      orders = [];
+      skus = [];
+      analyticsBySku = {};
+      lastApiErrors = [];
+      saveStores();
+      state.role = 'ADMIN';
+      state.storeFilter = 'ALL';
+      apiLogs.unshift({
+        time: nowTimeStr(),
+        store: '系统',
+        endpoint: 'API连接管理',
+        status: 'WARN',
+        msg: '已清空全部绑定店铺，工作台已恢复初始空状态。'
+      });
+      populateControls();
+      renderAll();
+      showToast('已清空全部店铺');
+    });
+
+    // 日志抽屉
+    document.getElementById('btnOpenLogsDrawer').addEventListener('click', () => {
+      document.getElementById('apiLogsDrawer').classList.remove('hidden');
+    });
+    document.getElementById('btnCloseLogsDrawer').addEventListener('click', () => {
+      document.getElementById('apiLogsDrawer').classList.add('hidden');
+    });
+
+    // 启动初始化
+    window.addEventListener('DOMContentLoaded', () => {
+      document.getElementById('inputApiBaseUrl').value = getApiBaseUrl();
+      loadStores();
+      populateControls();
+      renderAll();
+      if (stores.length) {
+        fetchAllStoresRealData();
+      }
+    });
+  </script>
+</body>
+</html>
